@@ -1,0 +1,62 @@
+name: Build WMS APKs
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-36 build-tools;35.0.0 build-tools;36.0.0'
+
+      - name: Install Gradle 8.13
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.13-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.13/bin" >> "$GITHUB_PATH"
+
+      - name: Build WMS Core + WMS Services
+        id: build
+        run: |
+          # Boleh mengunggah ZIP proyeknya saja ke repositori: ZIP diekstrak otomatis.
+          if [ ! -f settings.gradle.kts ]; then
+            zip_file="$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' -print -quit)"
+            [ -n "$zip_file" ] || { echo "::error::Tidak ada proyek atau file ZIP di repositori."; exit 1; }
+            mkdir -p _wms
+            unzip -q "$zip_file" -d _wms
+            settings="$(find _wms -name settings.gradle.kts -print -quit)"
+            [ -n "$settings" ] || { echo "::error::settings.gradle.kts tidak ada di dalam ZIP."; exit 1; }
+            cd "$(dirname "$settings")"
+          fi
+          bash build-wms.sh
+          echo "dist=$PWD/dist" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: WMS-APK
+          path: ${{ steps.build.outputs.dist }}
+          if-no-files-found: error
+
+      - name: Publish the 2 APKs as a GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DIST: ${{ steps.build.outputs.dist }}
+        run: |
+          gh release create "apk-${{ github.run_number }}-${{ github.run_attempt }}" \
+            "$DIST/WMS-Services-debug.apk" "$DIST/WMS-Core-debug.apk" "$DIST/SHA256SUMS.txt" \
+            --target "$GITHUB_SHA" \
+            --title "WMS APK build #${{ github.run_number }}" \
+            --notes "Pasang WMS-Services-debug.apk lebih dulu, lalu ikuti petunjuk di aplikasinya."
